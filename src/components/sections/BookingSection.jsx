@@ -1,5 +1,5 @@
-import React from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { PAYMENT_METHODS, getPaymentMethodDetail } from '../../config/payments';
 
 /**
  * BookingSection — calendario interattivo + form prenotazione
@@ -11,9 +11,15 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
  *   selectedDetails      {object}  — { price, duration }
  *   calendarDays         {array}
  *   calMonthNameCapitalized {string}
+ *   calYear              {number}  — anno attualmente visualizzato
+ *   calMonth             {number}  — mese (0-based) attualmente visualizzato
  *   todayDate            {number}
+ *   todayStr             {string}  — oggi in YYYY-MM-DD (per confronto cross-mese)
  *   handleCalendarDayClick {function(day)}
  *   triggerToast         {function}
+ *   prevMonth            {function}
+ *   nextMonth            {function}
+ *   changeCalendarYear   {function(year)}
  */
 export default function BookingSection({
   bookingForm,
@@ -23,10 +29,18 @@ export default function BookingSection({
   selectedDetails,
   calendarDays,
   calMonthNameCapitalized,
-  todayDate,
+  calYear,
+  todayStr,
   handleCalendarDayClick,
   triggerToast,
+  prevMonth,
+  nextMonth,
+  changeCalendarYear,
 }) {
+  // Anno corrente e range anni disponibile per il selettore
+  const currentYear = new Date().getFullYear();
+  const yearOptions = [currentYear - 1, currentYear, currentYear + 1];
+
   return (
     <section id="prenotazioni" className="section-padding" style={{ background: '#f0fdfa' }}>
       <div className="container">
@@ -84,11 +98,34 @@ export default function BookingSection({
 
             {/* Calendar */}
             <div className="calendar-container">
-              <div className="calendar-header">
-                <h4 style={{ fontWeight: 800, fontSize: '1.1rem', color: '#0f2d2a' }}>{calMonthNameCapitalized}</h4>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <button style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#64748b' }}><ChevronLeft size={20} /></button>
-                  <button style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#64748b' }}><ChevronRight size={20} /></button>
+              <div className="calendar-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                <h4 style={{ fontWeight: 800, fontSize: '1.1rem', color: '#0f2d2a', margin: 0 }}>{calMonthNameCapitalized}</h4>
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                  {/* Selettore anno */}
+                  <select
+                    value={calYear}
+                    onChange={(e) => changeCalendarYear(e.target.value)}
+                    title="Cambia anno"
+                    aria-label="Cambia anno"
+                    style={{
+                      padding: '4px 8px', borderRadius: '8px', border: '1px solid #cbd5e1',
+                      fontSize: '0.8rem', fontWeight: 700, color: '#0f2d2a', background: 'white', cursor: 'pointer'
+                    }}
+                  >
+                    {yearOptions.map((y) => (
+                      <option key={y} value={y}>{y}</option>
+                    ))}
+                  </select>
+                  <button
+                    onClick={prevMonth}
+                    style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#64748b' }}
+                    title="Mese precedente"
+                  ><ChevronLeft size={20} /></button>
+                  <button
+                    onClick={nextMonth}
+                    style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#64748b' }}
+                    title="Mese successivo"
+                  ><ChevronRight size={20} /></button>
                 </div>
               </div>
 
@@ -105,12 +142,16 @@ export default function BookingSection({
                       : ''
                     : day.dateStr === bookingForm.date ? 'selected' : '';
 
+                  // Confronto cross-mese: la cella è disabilitata solo se il giorno
+                  // intero (data completa) è antecedente a oggi — non solo il giorno del mese
+                  const isPast = todayStr ? day.dateStr < todayStr : false;
+
                   return (
                     <div
                       key={day.dayNum}
                       onClick={() => handleCalendarDayClick(day)}
                       className={`calendar-cell ${isCellSelected}`}
-                      style={{ opacity: day.dayNum < todayDate ? 0.4 : 1, cursor: day.dayNum < todayDate ? 'not-allowed' : 'pointer' }}
+                      style={{ opacity: isPast ? 0.4 : 1, cursor: isPast ? 'not-allowed' : 'pointer' }}
                     >
                       <span className="calendar-cell-num">{day.dayNum}</span>
                       <span className={`calendar-cell-status ${day.status === 'available' ? 'status-available' : day.status === 'pending' ? 'status-pending' : 'status-occupied'}`} />
@@ -267,12 +308,7 @@ export default function BookingSection({
               <div style={{ background: '#f8fafc', padding: '16px', borderRadius: '12px', border: '1px solid #e2e8f0', marginBottom: '20px' }}>
                 <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 600, display: 'block', marginBottom: '12px' }}>MODALITÀ DI PAGAMENTO</span>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  {[
-                    { value: 'contanti', label: 'Contanti' },
-                    { value: 'paypal', label: 'PayPal' },
-                    { value: 'revolut', label: 'Revolut' },
-                    { value: 'iban', label: 'Bonifico (IBAN)' },
-                  ].map(({ value, label }) => (
+                  {PAYMENT_METHODS.map(({ value, label }) => (
                     <div key={value}>
                       <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.85rem', fontWeight: 600, cursor: 'pointer' }}>
                         <input type="radio" name="payment" value={value}
@@ -280,15 +316,20 @@ export default function BookingSection({
                           onChange={() => setBookingForm({ ...bookingForm, paymentMethod: value })} />
                         {label}
                       </label>
-                      {bookingForm.paymentMethod === 'paypal' && value === 'paypal' && (
-                        <div style={{ marginLeft: '24px', fontSize: '0.8rem', color: '#0f766e' }}>Email PayPal: <strong>tidus291@hotmail.com</strong></div>
-                      )}
-                      {bookingForm.paymentMethod === 'revolut' && value === 'revolut' && (
-                        <div style={{ marginLeft: '24px', fontSize: '0.8rem', color: '#0f766e' }}>Link: <a href="https://revolut.me/emanuebh6m" target="_blank" rel="noreferrer" style={{ color: '#0284c7' }}>revolut.me/emanuebh6m</a></div>
-                      )}
-                      {bookingForm.paymentMethod === 'iban' && value === 'iban' && (
-                        <div style={{ marginLeft: '24px', fontSize: '0.8rem', color: '#0f766e' }}>IBAN: <strong>IT58M0329601601000067602411</strong></div>
-                      )}
+                      {bookingForm.paymentMethod === value && (() => {
+                        const cfg = getPaymentMethodDetail(value);
+                        if (!cfg) return null;
+                        if (cfg.type === 'email') return (
+                          <div style={{ marginLeft: '24px', fontSize: '0.8rem', color: '#0f766e' }}>{cfg.contactLabel}: <strong>{cfg.value}</strong></div>
+                        );
+                        if (cfg.type === 'link') return (
+                          <div style={{ marginLeft: '24px', fontSize: '0.8rem', color: '#0f766e' }}>{cfg.contactLabel}: <a href={cfg.url} target="_blank" rel="noreferrer" style={{ color: '#0284c7' }}>{cfg.displayValue}</a></div>
+                        );
+                        if (cfg.type === 'iban') return (
+                          <div style={{ marginLeft: '24px', fontSize: '0.8rem', color: '#0f766e' }}>{cfg.contactLabel}: <strong>{cfg.value}</strong></div>
+                        );
+                        return null;
+                      })()}
                     </div>
                   ))}
                 </div>

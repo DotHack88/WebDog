@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { auth, FIREBASE_CONFIGURED, storage } from '../firebase';
 import { ref as storageRef, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { calculateBookingTotal } from '../utils/pricing';
 
 export default function AdminPortal({ 
   bookings, 
@@ -413,40 +414,9 @@ export default function AdminPortal({
   // Calculate Dashboard Statistics
   const totalBookingsCount = bookings.length;
   
-  const calculateBookingPrice = (service, booking) => {
-    let basePrice = 20;
-    switch (service) {
-      case 'Dog Sitting Diurno (Sitter)': basePrice = 25; break;
-      case 'Dog Sitting Pensione (Sitter)': basePrice = 35; break;
-      case 'Dog Sitting Diurno (Domicilio)': basePrice = 40; break;
-      case 'Dog Sitting Pensione': basePrice = 50; break;
-      case 'Dog Walking (30m)': basePrice = 20; break;
-      case 'Dog Walking (60m)': basePrice = 35; break;
-      case 'Servizio Navetta': basePrice = 15; break;
-      case 'Educazione Base': basePrice = 30; break;
-      case 'Consulenza Pre-Adozione': basePrice = 25; break;
-      case 'Wedding Dog Sitter': basePrice = 150; break;
-      // Compat for legacy services names
-      case 'Passeggiata Cinofila (30m)': basePrice = 15; break;
-      case 'Passeggiata Cinofila (60m)': basePrice = 25; break;
-      case 'Dog Sitting Diurno': basePrice = 20; break;
-      case 'Dog Sitting Notturno': basePrice = 35; break;
-      default: basePrice = 20; break;
-    }
-
-    if (booking?.isRange && booking?.date && booking?.endDate) {
-      const start = new Date(booking.date);
-      const end = new Date(booking.endDate);
-      const diffTime = Math.abs(end - start);
-      const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
-      return basePrice * diffDays;
-    }
-    return basePrice;
-  };
-
   const totalRevenue = bookings
     .filter(b => b.status === 'confirmed')
-    .reduce((sum, b) => sum + calculateBookingPrice(b.service, b), 0);
+    .reduce((sum, b) => sum + calculateBookingTotal(b.service, b.date, b.endDate), 0);
 
 
   const pendingBookingsCount = bookings.filter(b => b.status === 'pending').length;
@@ -1446,13 +1416,12 @@ export default function AdminPortal({
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
                   {filteredBookings.map((b) => (
-                    <BookingRow 
-                      key={b.id} 
-                      booking={b} 
+                    <BookingRow
+                      key={b.id}
+                      booking={b}
                       updateBookingStatus={updateBookingStatus}
                       updateBookingDetails={updateBookingDetails}
                       deleteBooking={deleteBooking}
-                      calculatePrice={calculateBookingPrice}
                     />
                   ))}
                 </div>
@@ -2189,14 +2158,14 @@ export default function AdminPortal({
 }
 
 // Subcomponent: Booking row for inline editing in Operator Schedule
-function BookingRow({ booking, updateBookingStatus, updateBookingDetails, deleteBooking, calculatePrice }) {
+function BookingRow({ booking, updateBookingStatus, updateBookingDetails, deleteBooking }) {
   const [isEditing, setIsEditing] = useState(false);
   const [editedDate, setEditedDate] = useState(booking.date);
   const [editedEndDate, setEditedEndDate] = useState(booking.endDate || booking.date);
   const [editedTime, setEditedTime] = useState(booking.time);
   const [editedService, setEditedService] = useState(booking.service);
 
-  const price = calculatePrice(booking.service, booking);
+  const price = calculateBookingTotal(editedService, editedDate, booking.isRange ? editedEndDate : undefined);
 
   const handleSave = () => {
     updateBookingDetails(booking.id, {

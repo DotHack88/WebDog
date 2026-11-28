@@ -1,9 +1,6 @@
-import React from 'react';
-
 const SOCIAL_LINKS = [
-  { label: '📸 Instagram', href: 'https://www.instagram.com/', hoverBg: 'rgba(225,48,108,0.35)' },
-  { label: '👍 Facebook',  href: 'https://www.facebook.com/', hoverBg: 'rgba(24,119,242,0.35)' },
-  { label: '🎵 TikTok',    href: 'https://www.tiktok.com/',   hoverBg: 'rgba(255,255,255,0.2)' },
+  { label: '📸 Instagram', href: 'https://www.instagram.com/tidus291/', hoverBg: 'rgba(225,48,108,0.35)' },
+  { label: '👍 Facebook',  href: 'https://www.facebook.com/p/Emanuele-Barese-61585256915799/', hoverBg: 'rgba(24,119,242,0.35)' },
 ];
 
 const QUICK_LINKS = [

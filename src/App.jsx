@@ -1,12 +1,12 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect } from 'react';
 import { useRealtimeBookings } from './hooks/useRealtimeBookings';
 import { useRealtimeGallery } from './hooks/useRealtimeGallery';
+import { useRealtimeReviews } from './hooks/useRealtimeReviews';
 import { useRateLimit } from './hooks/useRateLimit';
 import { validatePhone, validateEmail, validateRequired } from './utils/validation';
-import {
-  Mail,
-  MessageSquare, X, Eye, Copy
-} from 'lucide-react';
+import { sendViaEmailJS } from './utils/email';
+import { calculateBookingTotal, getServicePrice } from './utils/pricing';
+import { buildCalendarDays } from './utils/calendar';
 import AdminPortal from './components/AdminPortal';
 import NotificationToast from './components/NotificationToast';
 import NavBar from './components/sections/NavBar';
@@ -20,6 +20,9 @@ import GallerySection from './components/sections/GallerySection';
 import BookingSection from './components/sections/BookingSection';
 import ReviewsSection from './components/sections/ReviewsSection';
 import ContactSection from './components/sections/ContactSection';
+import CookieBanner from './components/CookieBanner';
+import EmailModal from './components/EmailModal';
+import AnimatedCounters from './components/AnimatedCounters';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, FIREBASE_CONFIGURED } from './firebase';
 
@@ -118,10 +121,12 @@ export default function App() {
   const bookingRateLimit = useRateLimit('booking', { maxPerWindow: 3, windowMs: 15 * 60 * 1000, cooldownMs: 60 * 1000 });
   const contactRateLimit = useRateLimit('contact', { maxPerWindow: 5, windowMs: 15 * 60 * 1000, cooldownMs: 30 * 1000 });
 
-  const [reviews, setReviews] = useState(() => {
-    const saved = localStorage.getItem('webdog_reviews');
-    return saved ? JSON.parse(saved) : defaultReviews;
-  });
+  // Reviews — Firebase Realtime Database con fallback localStorage
+  // (stessa architettura di useRealtimeBookings / useRealtimeGallery)
+  const {
+    reviews,
+    addReview,
+  } = useRealtimeReviews(defaultReviews);
 
   const [toasts, setToasts] = useState([]);
 
@@ -197,16 +202,8 @@ export default function App() {
     photo: null
   });
 
-  // Selected date on calendar
-  const [calendarDate, setCalendarDate] = useState(new Date(2026, 5, 2)); // June 2026
-  const [selectedCalendarDay, setSelectedCalendarDay] = useState(null);
-
-  // Auto-Save reviews to localStorage (bookings are now handled by Firebase hook)
-  // Note: bookings localStorage write is handled inside useRealtimeBookings hook
-
-  useEffect(() => {
-    localStorage.setItem('webdog_reviews', JSON.stringify(reviews));
-  }, [reviews]);
+  // Auto-Save reviews handled inside useRealtimeReviews hook
+  // (Firebase in primo piano, fallback localStorage per la modalità local)
 
   // Handle keyboard ESC close for mobile menu
   useEffect(() => {
@@ -232,54 +229,30 @@ export default function App() {
   };
 
   /**
-   * Silent fire-and-forget EmailJS send.
-   * Used at form submission so mobile users (who may never see/close the modal)
-   * always trigger the admin notification automatically.
+   * Silent fire-and-forget EmailJS send via unified utils/email.js.
+   * Used at form submission so mobile users always trigger the admin notification.
    */
   const sendEmailJSSilent = async (emailData) => {
     try {
-      const saved = localStorage.getItem('webdog_email_config');
-      const config = saved ? JSON.parse(saved) : {
-        method: 'emailjs',
-        emailjsServiceId: import.meta.env.VITE_EMAILJS_SERVICE_ID || '',
-        emailjsTemplateId: import.meta.env.VITE_EMAILJS_TEMPLATE_ID || '',
-        emailjsPublicKey: import.meta.env.VITE_EMAILJS_PUBLIC_KEY || '',
-        adminEmail: import.meta.env.VITE_ADMIN_EMAIL || ''
-      };
-
-      if (config.method !== 'emailjs') return;
-      if (!config.emailjsServiceId || !config.emailjsTemplateId || !config.emailjsPublicKey) return;
-
-      const adminEmail = config.adminEmail || import.meta.env.VITE_ADMIN_EMAIL || '';
-      const response = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          service_id: config.emailjsServiceId,
-          template_id: config.emailjsTemplateId,
-          user_id: config.emailjsPublicKey,
-          template_params: {
-            to_name: 'Admin WebDog',
-            to_email: adminEmail,
-            reply_to: emailData.clientEmail || emailData.toEmail,
-            subject: emailData.subject,
-            message: emailData.bodyText,
-            message_html: emailData.bodyHtml
-          }
-        })
+      const result = await sendViaEmailJS({
+        to_name:      emailData.toName || 'Admin WebDog',
+        to_email:     import.meta.env.VITE_ADMIN_EMAIL || '',
+        reply_to:     emailData.clientEmail || emailData.toEmail,
+        subject:      emailData.subject,
+        message:      emailData.bodyText,
+        message_html: emailData.bodyHtml,
       });
+      if (!result.ok) return; // silent fail — user already sees the success message
 
-      if (response.ok) {
-        addNotificationLog(
-          emailData.subject,
-          `A: ${adminEmail} (da: ${emailData.toEmail}) - Metodo: EmailJS Auto - Stato: Successo`,
-          'Email'
-        );
-        triggerToast('📧 Notifica Inviata', `Email di riepilogo inviata automaticamente a ${adminEmail}.`, 'success', 'EmailJS');
-      }
-    } catch (_err) {
+      const adminEmail = import.meta.env.VITE_ADMIN_EMAIL || '';
+      addNotificationLog(
+        emailData.subject,
+        `A: ${adminEmail} (da: ${emailData.toEmail}) - Metodo: EmailJS Auto - Stato: Successo`,
+        'Email'
+      );
+      triggerToast('📧 Notifica Inviata', `Email di riepilogo inviata automaticamente a ${adminEmail}.`, 'success', 'EmailJS');
+    } catch {
       // Silent fail — user already sees the booking success message
-      // The modal is still available as fallback on desktop
     }
   };
 
@@ -539,7 +512,6 @@ Note: ${bookingForm.notes || 'Nessuna nota'}`
       gdpr: false,
       paymentMethod: 'contanti'
     });
-    setSelectedCalendarDay(null);
   };
 
   const handleReviewPhotoUpload = (e) => {
@@ -567,7 +539,8 @@ Note: ${bookingForm.notes || 'Nessuna nota'}`
       date: new Date().toISOString().split('T')[0]
     };
 
-    setReviews((prev) => [newReview, ...prev]);
+    // Recensione pubblicata — Firebase sync (o localStorage fallback) via hook
+    addReview(newReview);
     triggerToast(
       'Recensione Pubblicata',
       'Grazie per il tuo feedback! La tua recensione è visibile online.',
@@ -812,21 +785,87 @@ Messaggio: ${contactForm.message}`
   };
 
   // Admin database controls — all mutations go through Firebase sync hook
+  /**
+   * PUNTO 7 — Notifica email automatica al CLIENTE quando l'operatore
+   * conferma o annulla una prenotazione. Prima il toast diceva "notifica
+   * inviata" ma nessun email partiva: ora usa sendEmailJSSilent con un
+   * template dedicato "Aggiornamento Prenotazione".
+   */
+  const notifyClientStatusChange = (booking, newStatus) => {
+    const dateFormatted = booking.isRange && booking.endDate
+      ? `dal ${new Date(booking.date).toLocaleDateString('it-IT', { day: 'numeric', month: 'long', year: 'numeric' })} al ${new Date(booking.endDate).toLocaleDateString('it-IT', { day: 'numeric', month: 'long', year: 'numeric' })}`
+      : new Date(booking.date).toLocaleDateString('it-IT', { day: 'numeric', month: 'long', year: 'numeric' });
+
+    const isConfirmed = newStatus === 'confirmed';
+    const statusTitle = isConfirmed ? 'Appuntamento Confermato' : 'Appuntamento Annullato';
+
+    const bodyText = isConfirmed
+      ? `Gentile ${booking.firstName},
+
+Buona notizia: la tua prenotazione per ${booking.dogName} è stata CONFERMATA! 🐾
+
+📅 Data: ${dateFormatted} alle ${booking.time}
+🦮 Servizio: ${booking.service}
+
+Ti aspettiamo con il tuo amico a quattro zampe. Se hai bisogno di qualsiasi modifica, rispondi a questa email o scrivici su WhatsApp.
+
+Cordiali saluti,
+Staff WebDog`
+      : `Gentile ${booking.firstName},
+
+ci dispiace: la prenotazione per ${booking.dogName} è stata annullata.
+
+📅 Data: ${dateFormatted} alle ${booking.time}
+🦮 Servizio: ${booking.service}
+
+Se desideri riprenotare, ti invitiamo a consultare il calendario online. Eventuali importi già versati verranno rimborsati secondo le modalità concordate.
+
+Cordiali saluti,
+Staff WebDog`;
+
+    sendEmailJSSilent({
+      type: 'status',
+      toEmail: booking.email,
+      toName: `${booking.firstName} ${booking.lastName}`,
+      clientEmail: booking.email,
+      subject: `WebDog — ${statusTitle} (${booking.service})`,
+      bodyText,
+      bodyHtml: `<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.6;color:#0f172a">
+        <h2 style="color:${isConfirmed ? '#0f766e' : '#b91c1c'}">${statusTitle}</h2>
+        <p>${isConfirmed
+          ? `La tua prenotazione per <strong>${booking.dogName}</strong> è stata confermata.`
+          : `La prenotazione per <strong>${booking.dogName}</strong> è stata annullata.`}</p>
+        <p><strong>Data:</strong> ${dateFormatted} alle ${booking.time}<br/>
+           <strong>Servizio:</strong> ${booking.service}</p>
+      </div>`,
+      whatsappText: `WebDog ${statusTitle}\nCliente: ${booking.firstName} ${booking.lastName}\nCane: ${booking.dogName}\nServizio: ${booking.service}\nData: ${dateFormatted} alle ${booking.time}`,
+    });
+
+    // Riepilogo anche all'operatore (reply_to = email del cliente)
+    addNotificationLog(
+      `Status Update: ${statusTitle}`,
+      `A: ${booking.email} - ${booking.service} ${dateFormatted} - Stato: ${newStatus}`,
+      isConfirmed ? 'Email' : 'Email'
+    );
+  };
+
   const updateBookingStatus = (id, newStatus) => {
     updateBooking(id, { status: newStatus });
     const b = bookings.find((bk) => bk.id === id);
     if (b) {
       if (newStatus === 'confirmed') {
+        notifyClientStatusChange(b, 'confirmed');
         triggerToast(
           'Appuntamento Confermato',
-          `Notifica di conferma inviata con successo al proprietario di ${b.dogName}.`,
+          `Email di conferma inviata al proprietario di ${b.dogName}.`,
           'success',
-          'WhatsApp API'
+          'Email Server'
         );
       } else if (newStatus === 'cancelled') {
+        notifyClientStatusChange(b, 'cancelled');
         triggerToast(
           'Slot Annullato',
-          `Notifica di cancellazione/rimborso inviata al cliente ${b.firstName}.`,
+          `Email di cancellazione/rimborso inviata al cliente ${b.firstName}.`,
           'error',
           'Email Server'
         );
@@ -858,6 +897,26 @@ Messaggio: ${contactForm.message}`
       'warning',
       'System Database'
     );
+  };
+
+  // ── Calendario navigation helpers (PUNTO 5) ──────────────────────────
+  // Stato del mese/anno visualizzati nel calendario — partono dal mese corrente
+  const initialNow = new Date();
+  const [calYear, setCalYear] = useState(initialNow.getFullYear());
+  const [calMonth, setCalMonth] = useState(initialNow.getMonth());
+
+  const prevMonth = () => {
+    if (calMonth === 0) { setCalMonth(11); setCalYear((y) => y - 1); }
+    else setCalMonth((m) => m - 1);
+  };
+
+  const nextMonth = () => {
+    if (calMonth === 11) { setCalMonth(0); setCalYear((y) => y + 1); }
+    else setCalMonth((m) => m + 1);
+  };
+
+  const changeCalendarYear = (newYear) => {
+    setCalYear(Number(newYear));
   };
 
   const addGalleryImageWithToast = async (newImage) => {
@@ -899,62 +958,28 @@ Messaggio: ${contactForm.message}`
     return diffDays;
   };
 
-  // Price & Duration calculator for Form visual preview
+  // Price & Duration calculator for Form visual preview — prezzi da pricing.js (fonte unica)
+  const SERVICE_DURATION_LABELS = {
+    'Dog Sitting Diurno (Sitter)': 'Mezza Giornata',
+    'Dog Sitting Pensione (Sitter)': '24 ore con pernottamento',
+    'Dog Sitting Diurno (Domicilio)': 'Mezza/Giornata Intera',
+    'Dog Sitting Pensione': '24 ore con pernottamento',
+    'Dog Walking (30m)': '30 minuti',
+    'Dog Walking (60m)': '60 minuti',
+    'Servizio Navetta': 'Trasporto A/R',
+    'Educazione Base': '1 Sessione (60m)',
+    'Consulenza Pre-Adozione': '1 Sessione (45m)',
+    'Wedding Dog Sitter': 'Evento',
+  };
+
   const getSelectedServiceDetails = () => {
-    let basePrice = 20;
-    let duration = 'Da concordare';
-    
-    switch (bookingForm.service) {
-      case 'Dog Sitting Diurno (Sitter)': 
-        basePrice = 25; 
-        duration = 'Mezza Giornata'; 
-        break;
-      case 'Dog Sitting Pensione (Sitter)': 
-        basePrice = 35; 
-        duration = '24 ore con pernottamento'; 
-        break;
-      case 'Dog Sitting Diurno (Domicilio)': 
-        basePrice = 40; 
-        duration = 'Mezza/Giornata Intera'; 
-        break;
-      case 'Dog Sitting Pensione': 
-        basePrice = 50; 
-        duration = '24 ore con pernottamento'; 
-        break;
-      case 'Dog Walking (30m)': 
-        basePrice = 20; 
-        duration = '30 minuti'; 
-        break;
-      case 'Dog Walking (60m)': 
-        basePrice = 35; 
-        duration = '60 minuti'; 
-        break;
-      case 'Servizio Navetta': 
-        basePrice = 15; 
-        duration = 'Trasporto A/R'; 
-        break;
-      case 'Educazione Base': 
-        basePrice = 30; 
-        duration = '1 Sessione (60m)'; 
-        break;
-      case 'Consulenza Pre-Adozione': 
-        basePrice = 25; 
-        duration = '1 Sessione (45m)'; 
-        break;
-      case 'Wedding Dog Sitter': 
-        basePrice = 150; 
-        duration = 'Evento'; 
-        break;
-      default: 
-        basePrice = 20; 
-        duration = 'Da concordare'; 
-        break;
-    }
+    const basePrice = getServicePrice(bookingForm.service);
+    const duration = SERVICE_DURATION_LABELS[bookingForm.service] || 'Da concordare';
 
     if (bookingForm.isRange && bookingForm.date && bookingForm.endDate) {
       const days = getDaysCount(bookingForm.date, bookingForm.endDate);
       return {
-        price: basePrice * days,
+        price: calculateBookingTotal(bookingForm.service, bookingForm.date, bookingForm.endDate),
         duration: `${duration} (${days} giorni)`
       };
     }
@@ -964,48 +989,22 @@ Messaggio: ${contactForm.message}`
 
   const selectedDetails = getSelectedServiceDetails();
 
-  // Dynamic calendar — always shows current month
-  const now = new Date();
-  const calYear = now.getFullYear();
-  const calMonth = now.getMonth();
-  const calDaysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
-  const calMonthName = now.toLocaleDateString('it-IT', { month: 'long', year: 'numeric' });
+  // Dynamic calendar — driven by calYear/calMonth state (navigation working)
+  const calMonthName = new Date(calYear, calMonth).toLocaleDateString('it-IT', { month: 'long', year: 'numeric' });
   const calMonthNameCapitalized = calMonthName.charAt(0).toUpperCase() + calMonthName.slice(1);
-  const todayDate = now.getDate();
 
-  const calendarDays = [];
-  for (let d = 1; d <= calDaysInMonth; d++) {
-    const mm = String(calMonth + 1).padStart(2, '0');
-    const dd = String(d).padStart(2, '0');
-    const dateStr = `${calYear}-${mm}-${dd}`;
-    let status = 'available';
-    
-    // Find all bookings on this date
-    const bookingsOnDay = bookings.filter((b) => {
-      if (b.isRange && b.endDate) {
-        return dateStr >= b.date && dateStr <= b.endDate;
-      }
-      return b.date === dateStr;
-    });
+  // Stringa di oggi YYYY-MM-DD per i confronti cross-mese (frecce < >)
+  const todayStr = (() => {
+    const n = new Date();
+    return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
+  })();
+  const todayDate = Number(todayStr.slice(-2));
 
-    const confirmedBookings = bookingsOnDay.filter(b => b.status === 'confirmed');
-    const pendingBookings = bookingsOnDay.filter(b => b.status === 'pending');
-
-    const hasConfirmedFullDay = confirmedBookings.some(b => 
-      b.service.includes('Sitting') || b.service.includes('Wedding')
-    );
-
-    if (hasConfirmedFullDay || confirmedBookings.length >= 3) {
-      status = 'occupied'; // Red: Fully Booked / Boarding Active
-    } else if (pendingBookings.length > 0 || confirmedBookings.length > 0) {
-      status = 'pending';  // Yellow: appointments exist but slot space is available
-    }
-    
-    calendarDays.push({ dayNum: d, dateStr, status });
-  }
+  const calendarDays = buildCalendarDays(calYear, calMonth, bookings);
 
   const handleCalendarDayClick = (day) => {
-    if (day.dayNum < todayDate) {
+    // Confronto cross-mese: data cliccata (YYYY-MM-DD) vs oggi
+    if (day.dateStr < todayStr) {
       triggerToast(
         'Data Passata',
         'Non è possibile effettuare prenotazioni retrodatate (prima di oggi).',
@@ -1064,7 +1063,6 @@ Messaggio: ${contactForm.message}`
       // If we don't have start date or already have both start and end: set start date
       if (!bookingForm.date || (bookingForm.date && bookingForm.endDate)) {
         setBookingForm((prev) => ({ ...prev, date: day.dateStr, endDate: '' }));
-        setSelectedCalendarDay(day.dayNum);
         triggerToast(
           'Data Inizio Selezionata',
           `Data inizio impostata al ${day.dayNum} ${calMonthNameCapitalized}. Ora seleziona la data di fine.`,
@@ -1076,7 +1074,6 @@ Messaggio: ${contactForm.message}`
         if (day.dateStr < bookingForm.date) {
           // If clicked date is before start date, make it the new start date
           setBookingForm((prev) => ({ ...prev, date: day.dateStr, endDate: '' }));
-          setSelectedCalendarDay(day.dayNum);
           triggerToast(
             'Data Inizio Selezionata',
             `Nuova data inizio impostata al ${day.dayNum} ${calMonthNameCapitalized}. Ora seleziona la data di fine.`,
@@ -1143,7 +1140,6 @@ Messaggio: ${contactForm.message}`
       }
     } else {
       // Single date selection
-      setSelectedCalendarDay(day.dayNum);
       setBookingForm((prev) => ({ ...prev, date: day.dateStr, endDate: '', isRange: false }));
       triggerToast(
         'Data Selezionata',
@@ -1329,9 +1325,15 @@ Messaggio: ${contactForm.message}`
         selectedDetails={selectedDetails}
         calendarDays={calendarDays}
         calMonthNameCapitalized={calMonthNameCapitalized}
+        calYear={calYear}
+        calMonth={calMonth}
         todayDate={todayDate}
+        todayStr={todayStr}
         handleCalendarDayClick={handleCalendarDayClick}
         triggerToast={triggerToast}
+        prevMonth={prevMonth}
+        nextMonth={nextMonth}
+        changeCalendarYear={changeCalendarYear}
       />
 
       {/* -------------------- RECENSIONI (REVIEWS) -------------------- */}
@@ -1425,496 +1427,6 @@ Messaggio: ${contactForm.message}`
 
       {/* REAL-TIME NOTIFICATION MANAGER STACK */}
       <NotificationToast toasts={toasts} removeToast={removeToast} />
-    </div>
-  );
-}
-
-
-// ── AnimatedCounters ───────────────────────────────────────────────────────
-function AnimatedCounters({ reviews }) {
-  const ref = React.useRef(null);
-  const [started, setStarted] = React.useState(false);
-  const [counts, setCounts] = React.useState({ comuni: 0, clienti: 0, stelle: 0, anni: 0 });
-
-  const targets = {
-    comuni: 58,
-    clienti: 100,
-    stelle: 5,
-    anni: 3
-  };
-
-  React.useEffect(() => {
-    if (!ref.current) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => { if (entry.isIntersecting) setStarted(true); },
-      { threshold: 0.4 }
-    );
-    observer.observe(ref.current);
-    return () => observer.disconnect();
-  }, []);
-
-  React.useEffect(() => {
-    if (!started) return;
-    const duration = 1800;
-    const steps = 60;
-    const interval = duration / steps;
-    let step = 0;
-    const timer = setInterval(() => {
-      step++;
-      const progress = Math.min(step / steps, 1);
-      const ease = 1 - Math.pow(1 - progress, 3);
-      setCounts({
-        comuni: Math.round(targets.comuni * ease),
-        clienti: Math.round(targets.clienti * ease),
-        stelle: Math.round(targets.stelle * ease * 10) / 10,
-        anni: Math.round(targets.anni * ease)
-      });
-      if (step >= steps) clearInterval(timer);
-    }, interval);
-    return () => clearInterval(timer);
-  }, [started]);
-
-  const stats = [
-    { value: counts.comuni, suffix: '', label: 'Comuni Coperti', icon: '📍', sub: 'Napoli e Provincia' },
-    { value: counts.clienti, suffix: '+', label: 'Clienti Soddisfatti', icon: '❤️', sub: '100% recensioni positive' },
-    { value: counts.stelle, suffix: '★', label: 'Valutazione Media', icon: '⭐', sub: 'Su Google e Facebook' },
-    { value: counts.anni, suffix: '+', label: 'Anni di Esperienza', icon: '🎓', sub: 'Certificato CSEN' },
-  ];
-
-  return (
-    <div
-      ref={ref}
-      style={{
-        background: 'linear-gradient(135deg, #042f2e 0%, #0c4a6e 100%)',
-        padding: '48px 0'
-      }}
-    >
-      <div className="container">
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-          gap: '32px',
-          textAlign: 'center'
-        }}>
-          {stats.map(({ value, suffix, label, icon, sub }) => (
-            <div key={label} style={{
-              display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px'
-            }}>
-              <span style={{ fontSize: '2rem' }}>{icon}</span>
-              <div style={{
-                fontWeight: 900,
-                fontSize: '2.8rem',
-                color: '#2dd4bf',
-                lineHeight: 1,
-                letterSpacing: '-0.03em',
-                fontVariantNumeric: 'tabular-nums'
-              }}>
-                {value}{suffix}
-              </div>
-              <p style={{ margin: 0, fontWeight: 700, color: '#f0fdfa', fontSize: '0.95rem' }}>{label}</p>
-              <p style={{ margin: 0, color: '#5eead4', fontSize: '0.75rem' }}>{sub}</p>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ── Admin floating toggle (restored) ──────────────────────────────────────
-function AdminToggle({ onClick }) {
-  return (
-    <button
-      onClick={onClick}
-      className="admin-badge-toggle"
-      title="Clicca per aprire la dashboard gestionale amministratore"
-    >
-      <Eye size={16} /> <span>Operatore Dashboard</span>
-    </button>
-  );
-}
-
-// ── CookieBanner — GDPR + Italian Cookie Law ───────────────────────────────
-// ── CookieBanner — GDPR + Italian Cookie Law ───────────────────────────────
-// GA4 viene gestito da src/analytics.js — importato qui per coerenza
-import { initGA as _initGA } from './analytics.js';
-
-function CookieBanner() {
-  const STORAGE_KEY = 'webdog_cookie_consent';
-  const [visible, setVisible] = React.useState(() => !localStorage.getItem(STORAGE_KEY));
-  const [showDetails, setShowDetails] = React.useState(false);
-
-  const handleAccept = () => {
-    localStorage.setItem(STORAGE_KEY, 'accepted');
-    setVisible(false);
-    _initGA(); // avvia GA4 solo dopo il consenso esplicito
-  };
-
-  const handleReject = () => {
-    localStorage.setItem(STORAGE_KEY, 'rejected');
-    setVisible(false);
-  };
-
-  if (!visible) return null;
-
-  return (
-    <div style={{
-      position: 'fixed',
-      bottom: 0, left: 0, right: 0,
-      zIndex: 9000,
-      background: 'rgba(4, 47, 46, 0.97)',
-      backdropFilter: 'blur(12px)',
-      borderTop: '1px solid rgba(45,212,191,0.2)',
-      padding: '20px 24px',
-      animation: 'slideInUp 0.4s cubic-bezier(0.16,1,0.3,1)'
-    }}>
-      <style>{`
-        @keyframes slideInUp {
-          from { transform: translateY(100%); opacity: 0; }
-          to   { transform: translateY(0);    opacity: 1; }
-        }
-      `}</style>
-      <div style={{ maxWidth: '1200px', margin: '0 auto', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '16px' }}>
-        {/* Text */}
-        <div style={{ flex: 1, minWidth: '260px' }}>
-          <p style={{ margin: '0 0 4px 0', fontWeight: 700, color: '#f0fdfa', fontSize: '0.95rem' }}>
-            🍪 Questo sito usa i cookie
-          </p>
-          <p style={{ margin: 0, fontSize: '0.82rem', color: '#99f6e4', lineHeight: 1.5 }}>
-            Utilizziamo cookie tecnici necessari e, con il tuo consenso, cookie analitici (Google Analytics) per migliorare l'esperienza e le prestazioni del sito.
-            {' '}
-            <button
-              onClick={() => setShowDetails(!showDetails)}
-              style={{ background: 'none', border: 'none', color: '#2dd4bf', cursor: 'pointer', textDecoration: 'underline', fontSize: '0.82rem', padding: 0 }}
-            >
-              {showDetails ? 'Mostra meno ▲' : 'Maggiori informazioni ▼'}
-            </button>
-          </p>
-          {showDetails && (
-            <div style={{ marginTop: '10px', fontSize: '0.78rem', color: '#5eead4', lineHeight: 1.6, background: 'rgba(255,255,255,0.05)', padding: '10px 14px', borderRadius: '8px' }}>
-              <p style={{ margin: '0 0 6px 0' }}><strong style={{ color: '#f0fdfa' }}>Cookie tecnici</strong> — Necessari al funzionamento del sito (prenotazioni, sessione). Non richiedono consenso.</p>
-              <p style={{ margin: 0 }}><strong style={{ color: '#f0fdfa' }}>Cookie analitici</strong> — Google Analytics 4 (con IP anonimizzato). Ci permettono di capire come gli utenti navigano il sito. Attivati solo con il tuo consenso.</p>
-            </div>
-          )}
-        </div>
-        {/* Buttons */}
-        <div style={{ display: 'flex', gap: '10px', flexShrink: 0, flexWrap: 'wrap' }}>
-          <button
-            onClick={handleReject}
-            style={{
-              background: 'transparent', border: '1px solid rgba(45,212,191,0.4)',
-              color: '#99f6e4', padding: '9px 20px', borderRadius: '8px',
-              fontSize: '0.85rem', fontWeight: 600, cursor: 'pointer',
-              transition: 'all 0.2s'
-            }}
-            onMouseOver={e => e.currentTarget.style.borderColor = '#2dd4bf'}
-            onMouseOut={e => e.currentTarget.style.borderColor = 'rgba(45,212,191,0.4)'}
-          >
-            Solo necessari
-          </button>
-          <button
-            onClick={handleAccept}
-            style={{
-              background: '#10b981', border: 'none',
-              color: 'white', padding: '9px 24px', borderRadius: '8px',
-              fontSize: '0.85rem', fontWeight: 700, cursor: 'pointer',
-              boxShadow: '0 4px 12px rgba(16,185,129,0.35)',
-              transition: 'all 0.2s'
-            }}
-            onMouseOver={e => e.currentTarget.style.background = '#059669'}
-            onMouseOut={e => e.currentTarget.style.background = '#10b981'}
-          >
-            Accetta tutti ✓
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// Subcomponent: Email / Message sending module dialog
-function EmailModal({ data, onClose, triggerToast, addNotificationLog }) {
-  const [sendingStatus, setSendingStatus] = useState('idle'); // 'idle', 'sending', 'success', 'error'
-  const [errorMessage, setErrorMessage] = useState('');
-  // Guard against React StrictMode double-invocation of useEffect
-  const hasSentRef = React.useRef(false);
-
-  const config = useMemo(() => {
-    const saved = localStorage.getItem('webdog_email_config');
-    return saved ? JSON.parse(saved) : {
-      method: 'emailjs',
-      emailjsServiceId: import.meta.env.VITE_EMAILJS_SERVICE_ID || '',
-      emailjsTemplateId: import.meta.env.VITE_EMAILJS_TEMPLATE_ID || '',
-      emailjsPublicKey: import.meta.env.VITE_EMAILJS_PUBLIC_KEY || '',
-      adminEmail: import.meta.env.VITE_ADMIN_EMAIL || ''
-    };
-  }, []);
-
-  const handleSendEmailJS = async () => {
-    setSendingStatus('sending');
-    try {
-      if (!config.emailjsServiceId || !config.emailjsTemplateId || !config.emailjsPublicKey) {
-        throw new Error("Chiavi EmailJS non configurate. Configurale nell'Area Admin o usa il Client di posta locale.");
-      }
-
-      // Send ONE single email to admin with all client details inside
-      const adminEmail = config.adminEmail || import.meta.env.VITE_ADMIN_EMAIL || '';
-      const response = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          service_id: config.emailjsServiceId,
-          template_id: config.emailjsTemplateId,
-          user_id: config.emailjsPublicKey,
-          template_params: {
-            to_name: 'Admin WebDog',
-            to_email: adminEmail,
-            reply_to: data.clientEmail || data.toEmail,
-            subject: data.subject,
-            message: data.bodyText,
-            message_html: data.bodyHtml
-          }
-        })
-      });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(errorText || `Errore HTTP ${response.status}`);
-      }
-
-      setSendingStatus('success');
-      triggerToast('Email Inviata', `Notifica inviata con successo a ${adminEmail}!`, 'success', 'EmailJS API');
-      addNotificationLog(data.subject, `A: ${adminEmail} (da: ${data.toEmail}) - Metodo: EmailJS - Stato: Successo`, 'Email');
-    } catch (err) {
-      setSendingStatus('error');
-      setErrorMessage(err.message);
-      triggerToast('Errore Invio', err.message, 'error', 'EmailJS API');
-    }
-  };
-
-  // Auto trigger — useRef guard prevents double-fire from React StrictMode
-  useEffect(() => {
-    if (hasSentRef.current) return;
-    hasSentRef.current = true;
-
-    if (config.method === 'emailjs' && config.emailjsServiceId && config.emailjsTemplateId && config.emailjsPublicKey) {
-      handleSendEmailJS();
-    } else if (config.method === 'simulated') {
-      const timer = setTimeout(() => {
-        setSendingStatus('success');
-        addNotificationLog(data.subject, `A: ${data.toEmail} - Metodo: Simulatore - Stato: Successo`, 'Email');
-      }, 1200);
-      return () => clearTimeout(timer);
-    }
-  }, []);
-
-  const triggerMailto = () => {
-    const adminEmail = config.adminEmail || 'emanuelebarese@gmail.com';
-    // Send to admin with client in CC
-    const mailtoUrl = `mailto:${adminEmail}?cc=${encodeURIComponent(data.toEmail)}&subject=${encodeURIComponent(data.subject)}&body=${encodeURIComponent(data.bodyText)}`;
-    window.location.href = mailtoUrl;
-    addNotificationLog(data.subject, `A: ${adminEmail} (CC: ${data.toEmail}) - Metodo: Mailto`, 'Email');
-  };
-
-  const triggerWhatsApp = () => {
-    const waText = encodeURIComponent(data.whatsappText || data.bodyText);
-    window.open(`https://wa.me/393467251989?text=${waText}`, '_blank');
-    addNotificationLog(`WhatsApp: ${data.subject}`, `A: Gestore - Stato: Aperto`, 'WhatsApp');
-  };
-
-  const handleCopyText = () => {
-    navigator.clipboard.writeText(data.bodyText);
-    triggerToast('Copiato', 'Testo dell\'email copiato negli appunti.', 'info', 'System');
-  };
-
-  return (
-    <div className="lightbox" style={{ zIndex: 9999 }}>
-      <div className="glass-panel" style={{
-        width: '95%',
-        maxWidth: '600px',
-        padding: '30px',
-        background: 'rgba(255, 255, 255, 0.95)',
-        borderRadius: '16px',
-        border: '1px solid rgba(255, 255, 255, 0.5)',
-        boxShadow: '0 20px 40px rgba(0, 0, 0, 0.25)',
-        animation: 'fadeIn 0.3s ease-out',
-        position: 'relative'
-      }}>
-        {/* Close Button */}
-        <button 
-          onClick={onClose}
-          style={{
-            position: 'absolute',
-            top: '16px',
-            right: '16px',
-            background: 'transparent',
-            border: 'none',
-            cursor: 'pointer',
-            color: '#64748b'
-          }}
-        >
-          <X size={24} />
-        </button>
-
-        {/* Modal Header */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '20px' }}>
-          <div style={{
-            background: '#ccfbf1',
-            color: '#0f766e',
-            width: '44px',
-            height: '44px',
-            borderRadius: '12px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center'
-          }}>
-            <Mail size={22} style={{ color: '#0f766e' }} />
-          </div>
-          <div style={{ textAlign: 'left' }}>
-            <h3 style={{ fontWeight: 800, fontSize: '1.25rem', color: '#0f2d2a', margin: 0 }}>
-              {data.type === 'booking' ? 'Invio Dettagli Appuntamento' : 'Invio Messaggio Contatto'}
-            </h3>
-            <p style={{ fontSize: '0.85rem', color: '#64748b', margin: 0 }}>
-              Gestisci l'invio delle informazioni al cliente e all'operatore.
-            </p>
-          </div>
-        </div>
-
-        {/* Status Alert Banner */}
-        <div style={{
-          background: sendingStatus === 'sending' ? '#f0f9ff' :
-                      sendingStatus === 'success' ? '#ecfdf5' :
-                      sendingStatus === 'error' ? '#fef2f2' : '#f8fafc',
-          border: `1px solid ${
-            sendingStatus === 'sending' ? '#bae6fd' :
-            sendingStatus === 'success' ? '#a7f3d0' :
-            sendingStatus === 'error' ? '#fecaca' : '#e2e8f0'
-          }`,
-          color: sendingStatus === 'sending' ? '#0369a1' :
-                 sendingStatus === 'success' ? '#047857' :
-                 sendingStatus === 'error' ? '#b91c1c' : '#475569',
-          padding: '12px 16px',
-          borderRadius: '8px',
-          fontSize: '0.85rem',
-          fontWeight: 600,
-          marginBottom: '20px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          textAlign: 'left'
-        }}>
-          <span>
-            {sendingStatus === 'sending' && '⏳ Invio automatico tramite EmailJS in corso...'}
-            {sendingStatus === 'success' && (
-              config.method === 'emailjs' 
-                ? '🟢 Email inviata automaticamente al cliente con successo!' 
-                : config.method === 'simulated'
-                ? '💻 Invio simulato completato (dettagli salvati nel log admin).'
-                : '📬 Pronto per l\'invio manuale tramite la tua applicazione email.'
-            )}
-            {sendingStatus === 'error' && `❌ Errore EmailJS: ${errorMessage}`}
-            {sendingStatus === 'idle' && '📬 Scegli una delle opzioni sottostanti per inviare.'}
-          </span>
-          {sendingStatus === 'error' && (
-            <button 
-              onClick={handleSendEmailJS}
-              className="btn btn-primary"
-              style={{ padding: '4px 10px', fontSize: '0.75rem', borderRadius: '4px' }}
-            >
-              Riprova
-            </button>
-          )}
-        </div>
-
-        {/* Preview Panel */}
-        <div style={{ marginBottom: '24px', textAlign: 'left' }}>
-          <span className="badge" style={{ marginBottom: '8px' }}>ANTEPRIMA EMAIL</span>
-          <div style={{
-            background: '#f8fafc',
-            border: '1px solid #e2e8f0',
-            borderRadius: '8px',
-            padding: '16px',
-            fontSize: '0.85rem',
-            lineHeight: 1.6,
-            maxHeight: '180px',
-            overflowY: 'auto'
-          }}>
-            <p style={{ margin: '0 0 8px 0', borderBottom: '1px dashed #cbd5e1', paddingBottom: '6px' }}>
-              <strong>A:</strong> {data.toEmail} ({data.toName})<br />
-              <strong>Oggetto:</strong> {data.subject}
-            </p>
-            <pre style={{ margin: 0, fontFamily: 'inherit', whiteSpace: 'pre-wrap' }}>
-              {data.bodyText}
-            </pre>
-          </div>
-        </div>
-
-        {/* Interactive Action Buttons */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '16px' }}>
-          <button 
-            onClick={triggerMailto}
-            className="btn btn-outline"
-            style={{ 
-              padding: '12px', 
-              display: 'flex', 
-              alignItems: 'center', 
-              justifyContent: 'center', 
-              gap: '8px', 
-              fontSize: '0.9rem',
-              borderColor: '#0f766e',
-              color: '#0f766e'
-            }}
-          >
-            <Mail size={16} /> Apri Client Mail
-          </button>
-          <button 
-            onClick={triggerWhatsApp}
-            className="btn btn-secondary"
-            style={{ 
-              padding: '12px', 
-              display: 'flex', 
-              alignItems: 'center', 
-              justifyContent: 'center', 
-              gap: '8px', 
-              fontSize: '0.9rem',
-              background: '#25D366',
-              color: 'white',
-              border: 'none'
-            }}
-          >
-            <MessageSquare size={16} /> WhatsApp Gestore
-          </button>
-        </div>
-
-        <div style={{ display: 'flex', gap: '12px' }}>
-          <button 
-            onClick={handleCopyText}
-            className="btn btn-outline"
-            style={{ 
-              flex: 1,
-              padding: '10px', 
-              display: 'flex', 
-              alignItems: 'center', 
-              justifyContent: 'center', 
-              gap: '6px', 
-              fontSize: '0.85rem'
-            }}
-          >
-            <Copy size={14} /> Copia Testo Email
-          </button>
-          <button 
-            onClick={onClose}
-            className="btn btn-primary"
-            style={{ 
-              flex: 1,
-              padding: '10px', 
-              fontSize: '0.85rem'
-            }}
-          >
-            Chiudi
-          </button>
-        </div>
-      </div>
     </div>
   );
 }
